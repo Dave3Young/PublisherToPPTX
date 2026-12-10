@@ -4682,7 +4682,9 @@ def aspect_of(path: str) -> Optional[float]:
 
 
 def hires_candidates(export_dir: str, base: str, page_no: int) -> list:
-    pat = os.path.join(export_dir, f"{base}_page_{page_no:03d}_image_*.png")
+    # escaped: a [ or ] in a folder or file name is not a pattern
+    pat = os.path.join(globmod.escape(export_dir),
+                       globmod.escape(base) + f"_page_{page_no:03d}_image_*.png")
     return sorted(globmod.glob(pat))
 
 
@@ -5094,8 +5096,9 @@ def html_files_for(export_dir: str, base: str) -> list:
     """Publisher writes <base>.htm for page 1 plus page*.htm for the rest."""
     found = []
     for pattern in ("*.htm", "*.html"):
-        found.extend(globmod.glob(os.path.join(export_dir, pattern)))
-        found.extend(globmod.glob(os.path.join(export_dir, f"{base}_files", pattern)))
+        found.extend(globmod.glob(os.path.join(globmod.escape(export_dir), pattern)))
+        found.extend(globmod.glob(os.path.join(globmod.escape(os.path.join(export_dir, f"{base}_files")),
+                                               pattern)))
     seen, out = set(), []
     primary = os.path.join(export_dir, base + ".htm")
     if os.path.isfile(primary):
@@ -5399,10 +5402,11 @@ def _hires_by_place(img_boxes, pics, resolver, dpi):
 def append_extras(prs, export_dir, base, resolver, dpi, warn) -> int:
     """Scratch-area art and text never reach the HTML; carry them in on their own slides."""
     added = 0
-    patterns = [f"{base}_scratch_*_image_*.png", f"{base}_scratch_*_text_*.png"]
+    esc = globmod.escape(base)
+    patterns = [f"{esc}_scratch_*_image_*.png", f"{esc}_scratch_*_text_*.png"]
     files = []
     for pat in patterns:
-        files.extend(sorted(globmod.glob(os.path.join(export_dir, pat)), key=natural_key))
+        files.extend(sorted(globmod.glob(os.path.join(globmod.escape(export_dir), pat)), key=natural_key))
     for f in files:
         if os.path.normcase(os.path.abspath(f)) in resolver.used:
             continue

@@ -208,7 +208,7 @@ function Export-PublisherPictures
                     catch { }
                 }
 
-                if (Test-Path $pngFilePath) {
+                if (Test-Path -LiteralPath $pngFilePath) {
 
                     Write-Warning "PNG already exists; skipping: $pngFilePath"
 
@@ -227,7 +227,7 @@ function Export-PublisherPictures
                         $PNG_RESOLUTION
                     )
 
-                    if (Test-Path $pngFilePath) {
+                    if (Test-Path -LiteralPath $pngFilePath) {
 
                         Write-Output "Exported PNG: $pngFilePath"
 
@@ -395,57 +395,79 @@ function Get-PublisherParagraphs
                 $top = [double]$para.BoundTop
                 $left = [double]$para.BoundLeft
                 $height = [double]$para.BoundHeight
-                $paraEnd = $para.Start + $para.Length
+                # Every property read is a call into Publisher, which runs as
+                # its own process, so each one is read once into a variable.
+                $paraStart = $para.Start
+                $paraEnd = $paraStart + $para.Length
                 $prevStart = -1
+                $inFrame = {
+                    param($x, $y)
+                    $x -ge $LinkedFrame[0] - 1 -and $x -le $LinkedFrame[2] -and
+                    $y -ge $LinkedFrame[1] - 1 -and $y -le $LinkedFrame[3]
+                }
 
                 for ($k = 1; $k -le 500; $k++) {
 
                     $line = $para.Lines($k, 1)
 
                     $lineTop = [double]$line.BoundTop
+                    $lineLeft = $null
                     # (not a trailing space after the last line, on its row)
-                    $nextColumn = ($Columns -gt 1 -and $lineLefts.Count -gt 0 -and
-                                   [double]$line.BoundLeft -gt $lineLefts[$lineLefts.Count - 1] + 18 -and
-                                   $lineTop -lt $lineTops[$lineTops.Count - 1] - 1)
+                    $nextColumn = $false
+                    if ($Columns -gt 1 -and $lineLefts.Count -gt 0) {
+                        $lineLeft = [double]$line.BoundLeft
+                        $nextColumn = ($lineLeft -gt $lineLefts[$lineLefts.Count - 1] + 18 -and
+                                       $lineTop -lt $lineTops[$lineTops.Count - 1] - 1)
+                    }
                     # (or the first line in this frame, after the frame before)
                     if (-not $nextColumn -and $null -ne $LinkedFrame -and $lineTops.Count -gt 0) {
-                        $inFrame = {
-                            param($x, $y)
-                            $x -ge $LinkedFrame[0] - 1 -and $x -le $LinkedFrame[2] -and
-                            $y -ge $LinkedFrame[1] - 1 -and $y -le $LinkedFrame[3]
+                        if ($null -eq $lineLeft) {
+                            $lineLeft = [double]$line.BoundLeft
                         }
-                        $nextColumn = ((& $inFrame ([double]$line.BoundLeft) $lineTop) -and -not
+                        $nextColumn = ((& $inFrame $lineLeft $lineTop) -and -not
                                        (& $inFrame $lineLefts[$lineLefts.Count - 1] $lineTops[$lineTops.Count - 1]))
                     }
 
-                    if ($line.Length -eq 0 -or
-                        $line.Start -ge $paraEnd -or
-                        $line.Start -le $prevStart -or
+                    $lineLength = $line.Length
+                    if ($lineLength -eq 0) {
+                        break
+                    }
+                    $lineStart = $line.Start
+                    if ($lineStart -ge $paraEnd -or
+                        $lineStart -le $prevStart -or
                         (-not $NoLineTops -and $lineTops.Count -gt 0 -and -not $nextColumn -and
                          $lineTop -le $lineTops[$lineTops.Count - 1])) {
                         break
                     }
 
-                    $prevStart = $line.Start
+                    if ($null -eq $lineLeft) {
+                        $lineLeft = [double]$line.BoundLeft
+                    }
+                    $lineWidth = [double]$line.BoundWidth
+
+                    $prevStart = $lineStart
                     $lineTops.Add($lineTop)
-                    $lineStarts.Add([int]($line.Start - $para.Start))
-                    $lineLefts.Add([double]$line.BoundLeft)
-                    $lineWidths.Add([double]$line.BoundWidth)
+                    $lineStarts.Add([int]($lineStart - $paraStart))
+                    $lineLefts.Add($lineLeft)
+                    $lineWidths.Add($lineWidth)
 
                     # only a line with a picture inside it can jump, and
                     # reading its words is slow
-                    $lineLeft = [double]$line.BoundLeft
-                    $lineRight = $lineLeft + [double]$line.BoundWidth
+                    if ($NoLineTops -or $Obstacles.Count -eq 0) {
+                        continue
+                    }
+
+                    $lineRight = $lineLeft + $lineWidth
                     $lineBottom = $lineTop + [double]$line.BoundHeight
                     $inside = @($Obstacles | Where-Object {
                         $_[1] -lt $lineBottom -and $_[3] -gt $lineTop -and
                         $_[0] -gt $lineLeft + 1 -and $_[0] -lt $lineRight - 1 })
 
-                    if ($NoLineTops -or $inside.Count -eq 0) {
+                    if ($inside.Count -eq 0) {
                         continue
                     }
 
-                    $lineEnd = $line.Start + $line.Length
+                    $lineEnd = $lineStart + $lineLength
                     $prevRight = $null
                     $prevWord = -1
 
@@ -453,19 +475,22 @@ function Get-PublisherParagraphs
 
                         $word = $line.Words($w, 1)
 
-                        if ($word.Length -eq 0 -or $word.Start -ge $lineEnd -or
-                            $word.Start -le $prevWord) {
+                        if ($word.Length -eq 0) {
+                            break
+                        }
+                        $wordStart = $word.Start
+                        if ($wordStart -ge $lineEnd -or $wordStart -le $prevWord) {
                             break
                         }
 
-                        $prevWord = $word.Start
+                        $prevWord = $wordStart
                         $wordLeft = [double]$word.BoundLeft
 
                         if ($null -ne $prevRight -and $wordLeft -gt $prevRight + 4 -and
                             @($inside | Where-Object {
                                 $_[0] -lt $wordLeft -and $_[2] -gt $prevRight }).Count -gt 0) {
 
-                            $lineJumps.Add(@([int]($word.Start - $para.Start), $wordLeft))
+                            $lineJumps.Add(@([int]($wordStart - $paraStart), $wordLeft))
                         }
 
                         $prevRight = $wordLeft + [double]$word.BoundWidth
@@ -1120,7 +1145,7 @@ function Export-PublisherTextShapes
                     $block += ""
 
                     Add-Content `
-                        -Path $TextFilePath `
+                        -LiteralPath $TextFilePath `
                         -Value ($block -join [Environment]::NewLine) `
                         -Encoding UTF8 `
                         -ErrorAction Stop
@@ -1152,7 +1177,7 @@ function Export-PublisherTextShapes
                     $OutputFolder `
                     $pngFileName
 
-                if (Test-Path $pngFilePath) {
+                if (Test-Path -LiteralPath $pngFilePath) {
 
                     Write-Warning "PNG already exists; skipping: $pngFilePath"
 
@@ -1167,7 +1192,7 @@ function Export-PublisherTextShapes
                             $PNG_RESOLUTION
                         )
 
-                        if (Test-Path $pngFilePath) {
+                        if (Test-Path -LiteralPath $pngFilePath) {
 
                             Write-Output "Exported PNG: $pngFilePath"
 
@@ -1283,7 +1308,7 @@ try {
 
         try {
 
-            if (-not (Test-Path $outputFolder)) {
+            if (-not (Test-Path -LiteralPath $outputFolder)) {
 
                 New-Item `
                     -ItemType Directory `
@@ -1378,7 +1403,7 @@ try {
                 $outputFolder `
                 ($baseName + "_text.json")
 
-            if ((Test-Path $textLayoutPath) -and -not $RefreshTextLayout) {
+            if ((Test-Path -LiteralPath $textLayoutPath) -and -not $RefreshTextLayout) {
 
                 Write-Output "Text layout file already exists; not rewriting: $textLayoutPath"
             }
@@ -1580,7 +1605,7 @@ try {
                                     $outputFolder `
                                     ($baseName + "_scratch_text.txt")
 
-                                if (Test-Path $scratchTextPath) {
+                                if (Test-Path -LiteralPath $scratchTextPath) {
 
                                     Write-Warning `
                                         "Scratch text file already exists; not rewriting: $scratchTextPath"
@@ -1680,7 +1705,7 @@ try {
                 $outputFolder `
                 ($baseName + "_pictures.json")
 
-            if (Test-Path $picturesPath) {
+            if (Test-Path -LiteralPath $picturesPath) {
 
                 Write-Output "Picture positions file already exists; not rewriting: $picturesPath"
             }
@@ -1720,7 +1745,7 @@ try {
                 $outputFolder `
                 ($baseName + "_pagesize.txt")
 
-            if (Test-Path $pageSizePath) {
+            if (Test-Path -LiteralPath $pageSizePath) {
 
                 Write-Output "Page size file already exists; not rewriting: $pageSizePath"
             }
@@ -1733,7 +1758,7 @@ try {
                     $pageHeightIn = ([double]$doc.PageSetup.PageHeight / 72).ToString("0.####", $inv)
 
                     Set-Content `
-                        -Path $pageSizePath `
+                        -LiteralPath $pageSizePath `
                         -Value "$pageWidthIn $pageHeightIn" `
                         -Encoding ASCII `
                         -ErrorAction Stop
@@ -1761,7 +1786,7 @@ try {
                 $outputFolder `
                 ($baseName + "_spreads.txt")
 
-            if (Test-Path $spreadsPath) {
+            if (Test-Path -LiteralPath $spreadsPath) {
 
                 Write-Output "Spreads file already exists; not rewriting: $spreadsPath"
             }
@@ -1789,7 +1814,7 @@ try {
                     }
 
                     Set-Content `
-                        -Path $spreadsPath `
+                        -LiteralPath $spreadsPath `
                         -Value $spreadLines `
                         -Encoding ASCII `
                         -ErrorAction Stop
@@ -1817,7 +1842,7 @@ try {
 
             $htmlFilePath = $htmlBasePath + ".htm"
 
-            if (Test-Path $htmlFilePath) {
+            if (Test-Path -LiteralPath $htmlFilePath) {
 
                 Write-Warning `
                     "HTML already exists; skipping: $htmlFilePath"
@@ -1835,7 +1860,7 @@ try {
                         $false
                     )
 
-                    if (Test-Path $htmlFilePath) {
+                    if (Test-Path -LiteralPath $htmlFilePath) {
 
                         Write-Output `
                             "Exported HTML: $htmlFilePath"
